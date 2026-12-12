@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using SplitBox.Models;
 
 namespace SplitBox.Core;
@@ -44,12 +45,12 @@ public sealed class SingBoxConfigGenerator
         "intranet",
         "corp"
     ];
-
-    private static readonly JsonSerializerOptions PrettyJsonOptions = new()
-    {
-        WriteIndented = true,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
+ private static readonly JsonSerializerOptions PrettyJsonOptions = new()
+ {
+     WriteIndented = true,
+     Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+     TypeInfoResolver = new DefaultJsonTypeInfoResolver()
+ };
 
     /// <summary>
     /// Выделяет свободный локальный TCP-порт на 127.0.0.1 и криптостойкий случайный secret для Clash API.
