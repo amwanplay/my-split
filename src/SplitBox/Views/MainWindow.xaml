@@ -1,0 +1,1136 @@
+<Window x:Class="SplitBox.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:core="clr-namespace:SplitBox.Core"
+        Title="SplitBox"
+        Width="940"
+        Height="640"
+        MinWidth="820"
+        MinHeight="540"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource BgWindowBrush}"
+        Foreground="{StaticResource TextPrimaryBrush}"
+        FontFamily="{StaticResource AppFontFamily}">
+
+    <Window.Resources>
+        <!-- Стиль крупной кнопки Подключить / Отключить -->
+        <Style x:Key="PowerButtonStyle" TargetType="Button">
+            <Setter Property="Width" Value="184" />
+            <Setter Property="Height" Value="54" />
+            <Setter Property="FontSize" Value="15.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="27">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.92" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.48" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding ConnectionState}" Value="{x:Static core:SingBoxState.Running}">
+                    <Setter Property="Background" Value="{StaticResource SuccessHoverBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding ConnectionState}" Value="{x:Static core:SingBoxState.Starting}">
+                    <Setter Property="Background" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding ConnectionState}" Value="{x:Static core:SingBoxState.Stopping}">
+                    <Setter Property="Background" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding ConnectionState}" Value="{x:Static core:SingBoxState.Faulted}">
+                    <Setter Property="Background" Value="{StaticResource DangerHoverBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Стиль карточек выбора Whitelist / Blacklist -->
+        <Style x:Key="RoutingModeCardStyle" TargetType="RadioButton">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd"
+                                Background="{StaticResource BgInputBrush}"
+                                BorderBrush="{StaticResource BorderSubtleBrush}"
+                                BorderThickness="1.5"
+                                CornerRadius="9"
+                                Padding="13,11">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource BgCardHoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoftBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Индикатор цвета пинга -->
+        <Style x:Key="PingBadgeTextStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding PingCategory}" Value="good">
+                    <Setter Property="Foreground" Value="{StaticResource SuccessBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding PingCategory}" Value="medium">
+                    <Setter Property="Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding PingCategory}" Value="bad">
+                    <Setter Property="Foreground" Value="#FB923C" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding PingCategory}" Value="timeout">
+                    <Setter Property="Foreground" Value="{StaticResource DangerBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="204" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Левая навигационная панель -->
+        <Border Grid.Column="0"
+                Background="{StaticResource BgSidebarBrush}"
+                BorderBrush="{StaticResource BorderSubtleBrush}"
+                BorderThickness="0,0,1,0"
+                Padding="12,18,12,14">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- Логотип и точка статуса -->
+                <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="8,0,0,22" VerticalAlignment="Center">
+                    <Ellipse Width="10" Height="10" Margin="0,1,10,0">
+                        <Ellipse.Style>
+                            <Style TargetType="Ellipse">
+                                <Setter Property="Fill" Value="{StaticResource TextMutedBrush}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding ConnectionState}" Value="{x:Static core:SingBoxState.Running}">
+                                        <Setter Property="Fill" Value="{StaticResource SuccessBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding ConnectionState}" Value="{x:Static core:SingBoxState.Starting}">
+                                        <Setter Property="Fill" Value="{StaticResource WarningBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding ConnectionState}" Value="{x:Static core:SingBoxState.Stopping}">
+                                        <Setter Property="Fill" Value="{StaticResource WarningBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding ConnectionState}" Value="{x:Static core:SingBoxState.Faulted}">
+                                        <Setter Property="Fill" Value="{StaticResource DangerBrush}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Ellipse.Style>
+                    </Ellipse>
+                    <TextBlock Text="SplitBox" FontSize="19" FontWeight="SemiBold" />
+                </StackPanel>
+
+                <!-- 4 вкладки навигации -->
+                <StackPanel Grid.Row="1">
+                    <RadioButton x:Name="NavHome"
+                                 GroupName="MainNav"
+                                 IsChecked="True"
+                                 Style="{StaticResource NavTabRadioStyle}"
+                                 Content="Главная" />
+                    <RadioButton x:Name="NavServers"
+                                 GroupName="MainNav"
+                                 Style="{StaticResource NavTabRadioStyle}"
+                                 Content="Подписки и серверы" />
+                    <RadioButton x:Name="NavApps"
+                                 GroupName="MainNav"
+                                 Style="{StaticResource NavTabRadioStyle}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Приложения" />
+                            <Ellipse Width="7"
+                                     Height="7"
+                                     Margin="8,0,0,0"
+                                     Fill="{StaticResource WarningBrush}"
+                                     VerticalAlignment="Center"
+                                     Visibility="{Binding HasPendingChanges, Converter={StaticResource BoolToVis}}" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="NavSettings"
+                                 GroupName="MainNav"
+                                 Style="{StaticResource NavTabRadioStyle}"
+                                 Content="Логи и настройки" />
+                </StackPanel>
+
+                <!-- Компактная сводка внизу сайдбара -->
+                <Border Grid.Row="2"
+                        Background="{StaticResource BgCardBrush}"
+                        BorderBrush="{StaticResource BorderSubtleBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="10,8">
+                    <StackPanel>
+                        <TextBlock Text="{Binding StatusTitle}"
+                                   FontSize="12.5"
+                                   FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding SelectedServerName}"
+                                   FontSize="11.5"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   TextTrimming="CharacterEllipsis"
+                                   Margin="0,2,0,0" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Border>
+
+        <!-- Правая рабочая область -->
+        <Grid Grid.Column="1" Margin="20,18,20,18">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Баннер ошибок -->
+            <Border Grid.Row="0"
+                    Margin="0,0,0,12"
+                    Background="{StaticResource DangerSoftBrush}"
+                    BorderBrush="#6B2830"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="12,9"
+                    Visibility="{Binding HasErrorMessage, Converter={StaticResource BoolToVis}}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding ErrorMessage}"
+                               Foreground="#FECACA"
+                               TextWrapping="Wrap"
+                               FontSize="12.5"
+                               VerticalAlignment="Center" />
+                    <Button Grid.Column="1"
+                            Content="✕"
+                            Command="{Binding DismissErrorCommand}"
+                            Style="{StaticResource GhostButtonStyle}"
+                            Foreground="#FECACA"
+                            Margin="10,0,0,0" />
+                </Grid>
+            </Border>
+
+            <!-- Заметная плашка применения изменений при активном VPN -->
+            <Border Grid.Row="1"
+                    Margin="0,0,0,12"
+                    Background="{StaticResource WarningSoftBrush}"
+                    BorderBrush="{StaticResource WarningBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="12,9"
+                    Visibility="{Binding HasPendingChanges, Converter={StaticResource BoolToVis}}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Правила, DNS или выбранный сервер изменены. Переподключитесь для применения."
+                               Foreground="#FDE68A"
+                               FontSize="12.5"
+                               VerticalAlignment="Center"
+                               TextWrapping="Wrap" />
+                    <Button Grid.Column="1"
+                            Content="Применить изменения (переподключить)"
+                            Command="{Binding ApplyChangesCommand}"
+                            Style="{StaticResource PrimaryButtonStyle}"
+                            Background="{StaticResource WarningBrush}"
+                            Foreground="#111318"
+                            FontWeight="SemiBold"
+                            Margin="12,0,0,0" />
+                </Grid>
+            </Border>
+
+            <!-- ==================== ВКЛАДКА 1: ГЛАВНАЯ ==================== -->
+            <Grid Grid.Row="2">
+                <Grid.Style>
+                    <Style TargetType="Grid">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsChecked, ElementName=NavHome}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Grid.Style>
+
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- Главная карточка подключения -->
+                <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="24,22">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="{Binding StatusTitle}"
+                                       FontSize="24"
+                                       FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding StatusDetail}"
+                                       FontSize="13"
+                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                       Margin="0,4,0,10"
+                                       TextTrimming="CharacterEllipsis" />
+                            <Border Background="{StaticResource BgInputBrush}"
+                                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="10,5"
+                                    HorizontalAlignment="Left">
+                                <TextBlock Text="{Binding RoutingModeSummary}"
+                                           FontSize="12"
+                                           Foreground="{StaticResource TextSecondaryBrush}" />
+                            </Border>
+                        </StackPanel>
+
+                        <Button Grid.Column="1"
+                                Content="{Binding ConnectButtonText}"
+                                Command="{Binding ToggleConnectionCommand}"
+                                Style="{StaticResource PowerButtonStyle}"
+                                VerticalAlignment="Center" />
+                    </Grid>
+                </Border>
+
+                <!-- Статистика сессии и скорости -->
+                <Grid Grid.Row="1" Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Padding="16,13">
+                        <StackPanel>
+                            <TextBlock Text="Время сессии" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" />
+                            <TextBlock Text="{Binding SessionDurationText}"
+                                       FontFamily="{StaticResource MonoFontFamily}"
+                                       FontSize="20"
+                                       FontWeight="SemiBold"
+                                       Margin="0,5,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}" Padding="16,13">
+                        <StackPanel>
+                            <TextBlock Text="Загрузка ↓" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" />
+                            <TextBlock Text="{Binding DownloadSpeedText}"
+                                       FontFamily="{StaticResource MonoFontFamily}"
+                                       FontSize="20"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource SuccessBrush}"
+                                       Margin="0,5,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Column="4" Style="{StaticResource CardBorderStyle}" Padding="16,13">
+                        <StackPanel>
+                            <TextBlock Text="Отдача ↑" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" />
+                            <TextBlock Text="{Binding UploadSpeedText}"
+                                       FontFamily="{StaticResource MonoFontFamily}"
+                                       FontSize="20"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource AccentBrush}"
+                                       Margin="0,5,0,0" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <!-- Текущий сервер, быстрый выбор и пинг -->
+                <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Margin="0,12,0,0">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="Выбранный сервер"
+                                           FontSize="12"
+                                           Foreground="{StaticResource TextSecondaryBrush}" />
+                                <TextBlock Text="{Binding SelectedServerName}"
+                                           FontSize="16"
+                                           FontWeight="SemiBold"
+                                           Margin="0,4,0,2"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding SelectedServerMeta}"
+                                           FontSize="12.5"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Border Background="{StaticResource BgInputBrush}"
+                                        BorderBrush="{StaticResource BorderSubtleBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="10,6"
+                                        Margin="0,0,10,0">
+                                    <TextBlock Text="{Binding SelectedServerPingDisplay}"
+                                               FontFamily="{StaticResource MonoFontFamily}"
+                                               FontSize="13"
+                                               FontWeight="SemiBold" />
+                                </Border>
+                                <Button Content="Проверить пинг"
+                                        Command="{Binding PingSelectedServerCommand}"
+                                        Style="{StaticResource SecondaryButtonStyle}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <TextBlock Text="Быстрый выбор сервера"
+                                   FontSize="12"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   Margin="0,14,0,6" />
+                        <ComboBox ItemsSource="{Binding Servers}"
+                                  SelectedItem="{Binding SelectedServer, Mode=TwoWay}"
+                                  Style="{StaticResource DarkComboBoxStyle}">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding ProtocolLabel, StringFormat='  ·  {0}'}"
+                                                       Foreground="{StaticResource TextMutedBrush}"
+                                                       FontSize="12" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="1"
+                                                   Text="{Binding PingDisplay}"
+                                                   Margin="12,0,0,0"
+                                                   Style="{StaticResource PingBadgeTextStyle}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- ==================== ВКЛАДКА 2: ПОДПИСКИ И СЕРВЕРЫ ==================== -->
+            <Grid Grid.Row="2">
+                <Grid.Style>
+                    <Style TargetType="Grid">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsChecked, ElementName=NavServers}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Grid.Style>
+
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- Форма добавления подписки или одиночной ссылки -->
+                <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="14">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="8" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="170" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- URL / ссылка -->
+                        <Grid Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3">
+                            <TextBox x:Name="SubUrlBox"
+                                     Text="{Binding NewSubscriptionUrl, UpdateSourceTrigger=PropertyChanged}"
+                                     Style="{StaticResource DarkTextBoxStyle}" />
+                            <TextBlock Text="URL подписки (https://...) или одиночная ссылка (vless://, vmess://, trojan://, ss://, hy2://)"
+                                       Margin="12,0,10,0"
+                                       VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextMutedBrush}"
+                                       FontSize="12.5"
+                                       IsHitTestVisible="False">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text, ElementName=SubUrlBox}" Value="">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+
+                        <Button Grid.Row="0" Grid.Column="4"
+                                Content="Добавить"
+                                Command="{Binding AddSubscriptionCommand}"
+                                Style="{StaticResource PrimaryButtonStyle}"
+                                MinWidth="104" />
+
+                        <!-- Название подписки (опционально) -->
+                        <Grid Grid.Row="2" Grid.Column="0">
+                            <TextBox x:Name="SubNameBox"
+                                     Text="{Binding NewSubscriptionName, UpdateSourceTrigger=PropertyChanged}"
+                                     Style="{StaticResource DarkTextBoxStyle}" />
+                            <TextBlock Text="Название подписки (опционально)"
+                                       Margin="12,0,10,0"
+                                       VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextMutedBrush}"
+                                       FontSize="12.5"
+                                       IsHitTestVisible="False">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text, ElementName=SubNameBox}" Value="">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+
+                        <!-- User-Agent (опционально) -->
+                        <Grid Grid.Row="2" Grid.Column="2">
+                            <TextBox x:Name="SubUaBox"
+                                     Text="{Binding NewSubscriptionUserAgent, UpdateSourceTrigger=PropertyChanged}"
+                                     Style="{StaticResource DarkTextBoxStyle}" />
+                            <TextBlock Text="User-Agent (опц.)"
+                                       Margin="12,0,10,0"
+                                       VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextMutedBrush}"
+                                       FontSize="12.5"
+                                       IsHitTestVisible="False">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text, ElementName=SubUaBox}" Value="">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+
+                        <Button Grid.Row="2" Grid.Column="4"
+                                Content="Обновить все"
+                                Command="{Binding UpdateAllSubscriptionsCommand}"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                MinWidth="104" />
+                    </Grid>
+                </Border>
+
+                <!-- Список подписок с квотами трафика и сроком действия -->
+                <ListBox Grid.Row="1"
+                         ItemsSource="{Binding Subscriptions}"
+                         MaxHeight="148"
+                         Margin="0,10,0,0"
+                         Style="{StaticResource DarkListBoxStyle}"
+                         ItemContainerStyle="{StaticResource DarkListBoxItemStyle}">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Margin="0,0,12,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13.5" />
+                                        <TextBlock Text="{Binding ServerCount, StringFormat='  ·  {0} серв.'}"
+                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                   FontSize="12.5" />
+                                        <TextBlock Text="{Binding LastUpdatedText, StringFormat='  ·  {0}'}"
+                                                   Foreground="{StaticResource TextMutedBrush}"
+                                                   FontSize="12" />
+                                    </StackPanel>
+
+                                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                        <TextBlock Text="{Binding TrafficText}"
+                                                   FontSize="12"
+                                                   Foreground="{StaticResource AccentBrush}"
+                                                   Margin="0,0,14,0"
+                                                   Visibility="{Binding HasTrafficQuota, Converter={StaticResource BoolToVis}}" />
+                                        <TextBlock Text="{Binding ExpireText}"
+                                                   FontSize="12"
+                                                   Visibility="{Binding HasExpireDate, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsExpired}" Value="True">
+                                                            <Setter Property="Foreground" Value="{StaticResource DangerBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="Обновить"
+                                            Command="{Binding DataContext.UpdateSubscriptionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            CommandParameter="{Binding}"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Padding="10,5"
+                                            Margin="0,0,6,0" />
+                                    <Button Content="Удалить"
+                                            Command="{Binding DataContext.DeleteSubscriptionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            CommandParameter="{Binding}"
+                                            Style="{StaticResource DangerButtonStyle}"
+                                            Padding="10,5" />
+                                </StackPanel>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+
+                <!-- Панель поиска, сортировки и пинга серверов -->
+                <Grid Grid.Row="2" Margin="0,10,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <Grid Grid.Column="0" Margin="0,0,10,0">
+                        <TextBox x:Name="ServerSearchBox"
+                                 Text="{Binding ServerSearchQuery, UpdateSourceTrigger=PropertyChanged}"
+                                 Style="{StaticResource DarkTextBoxStyle}" />
+                        <TextBlock Text="Поиск по названию, адресу или протоколу..."
+                                   Margin="12,0,10,0"
+                                   VerticalAlignment="Center"
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="12.5"
+                                   IsHitTestVisible="False">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Text, ElementName=ServerSearchBox}" Value="">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+
+                    <CheckBox Grid.Column="1"
+                              Content="По пингу"
+                              IsChecked="{Binding SortByPing}"
+                              Style="{StaticResource DarkCheckBoxStyle}"
+                              Margin="0,0,12,0" />
+
+                    <Button Grid.Column="2"
+                            Content="Пинг всех"
+                            Command="{Binding PingAllServersCommand}"
+                            Style="{StaticResource SecondaryButtonStyle}" />
+
+                    <Button Grid.Column="3"
+                            Content="Стоп"
+                            Command="{Binding CancelPingAllCommand}"
+                            Style="{StaticResource DangerButtonStyle}"
+                            Margin="6,0,0,0"
+                            Visibility="{Binding IsPingingAll, Converter={StaticResource BoolToVis}}" />
+                </Grid>
+
+                <!-- Список серверов -->
+                <Grid Grid.Row="3">
+                    <ListBox x:Name="ServersListBox"
+                             ItemsSource="{Binding FilteredServers}"
+                             SelectedItem="{Binding SelectedServer, Mode=TwoWay}"
+                             MouseDoubleClick="OnServerListMouseDoubleClick"
+                             Style="{StaticResource DarkListBoxStyle}"
+                             ItemContainerStyle="{StaticResource DarkListBoxItemStyle}">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="74" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Margin="0,0,10,0">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Width="7"
+                                                     Height="7"
+                                                     Margin="0,0,7,0"
+                                                     Fill="{StaticResource SuccessBrush}"
+                                                     VerticalAlignment="Center"
+                                                     Visibility="{Binding IsActiveConnected, Converter={StaticResource BoolToVis}}" />
+                                            <TextBlock Text="{Binding Name}"
+                                                       FontSize="13.5"
+                                                       FontWeight="SemiBold"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                        <TextBlock FontSize="12"
+                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                   Margin="0,2,0,0"
+                                                   TextTrimming="CharacterEllipsis">
+                                            <Run Text="{Binding ProtocolLabel, Mode=OneWay}" />
+                                            <Run Text=" · " />
+                                            <Run Text="{Binding EndpointDisplay, Mode=OneWay}" />
+                                            <Run Text=" · " />
+                                            <Run Text="{Binding SubscriptionName, Mode=OneWay}" />
+                                        </TextBlock>
+                                    </StackPanel>
+
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding PingDisplay}"
+                                               FontFamily="{StaticResource MonoFontFamily}"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center"
+                                               Margin="0,0,10,0"
+                                               Style="{StaticResource PingBadgeTextStyle}" />
+
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="Подкл."
+                                                Command="{Binding DataContext.ConnectServerCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding}"
+                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                Padding="10,4"
+                                                Margin="0,0,4,0" />
+                                        <Button Content="✕"
+                                                ToolTip="Удалить сервер"
+                                                Command="{Binding DataContext.DeleteServerCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding}"
+                                                Style="{StaticResource GhostButtonStyle}" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <TextBlock Text="Серверов пока нет. Вставьте URL подписки или прокси-ссылку выше."
+                               Foreground="{StaticResource TextMutedBrush}"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               FontSize="13">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Servers.Count}" Value="0">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </Grid>
+
+            <!-- ==================== ВКЛАДКА 3: ПРИЛОЖЕНИЯ (SPLIT TUNNELING) ==================== -->
+            <Grid Grid.Row="2">
+                <Grid.Style>
+                    <Style TargetType="Grid">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsChecked, ElementName=NavApps}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Grid.Style>
+
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- Выбор режима Whitelist / Blacklist -->
+                <Grid Grid.Row="0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="10" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <RadioButton Grid.Column="0"
+                                 GroupName="RoutingModeGroup"
+                                 IsChecked="{Binding IsWhitelistMode}"
+                                 Style="{StaticResource RoutingModeCardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="Только выбранные через VPN (Whitelist)"
+                                       FontSize="13"
+                                       FontWeight="SemiBold" />
+                            <TextBlock Text="Остальные приложения и система работают напрямую"
+                                       FontSize="12"
+                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                       Margin="0,3,0,0"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </RadioButton>
+
+                    <RadioButton Grid.Column="2"
+                                 GroupName="RoutingModeGroup"
+                                 IsChecked="{Binding IsBlacklistMode}"
+                                 Style="{StaticResource RoutingModeCardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="Всё через VPN, кроме выбранных (Blacklist)"
+                                       FontSize="13"
+                                       FontWeight="SemiBold" />
+                            <TextBlock Text="Указанные приложения идут в обход VPN напрямую"
+                                       FontSize="12"
+                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                       Margin="0,3,0,0"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </RadioButton>
+                </Grid>
+
+                <!-- Кнопки добавления приложений -->
+                <Grid Grid.Row="1" Margin="0,12,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <Button Grid.Column="0"
+                            Content="Выбрать из запущенных"
+                            Click="OnPickRunningProcessesClick"
+                            Style="{StaticResource PrimaryButtonStyle}"
+                            Margin="0,0,8,0" />
+
+                    <Button Grid.Column="1"
+                            Content="Добавить .exe вручную"
+                            Click="OnBrowseExeClick"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Margin="0,0,10,0" />
+
+                    <Grid Grid.Column="2" Margin="0,0,6,0">
+                        <TextBox x:Name="ManualProcBox"
+                                 Text="{Binding ManualProcessName, UpdateSourceTrigger=PropertyChanged}"
+                                 Style="{StaticResource DarkTextBoxStyle}" />
+                        <TextBlock Text="Или введите имя, напр. discord.exe"
+                                   Margin="12,0,8,0"
+                                   VerticalAlignment="Center"
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="12.5"
+                                   IsHitTestVisible="False">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Text, ElementName=ManualProcBox}" Value="">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+
+                    <Button Grid.Column="3"
+                            Content="+"
+                            ToolTip="Добавить по имени процесса"
+                            Command="{Binding AddManualProcessNameCommand}"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Width="36"
+                            Padding="0,6" />
+                </Grid>
+
+                <!-- Список правил приложений -->
+                <Grid Grid.Row="2">
+                    <ListBox ItemsSource="{Binding AppRules}"
+                             Style="{StaticResource DarkListBoxStyle}"
+                             ItemContainerStyle="{StaticResource DarkListBoxItemStyle}">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="28" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <Border Grid.Column="0"
+                                            Width="22"
+                                            Height="22"
+                                            CornerRadius="5"
+                                            Background="{StaticResource BgInputBrush}"
+                                            VerticalAlignment="Center">
+                                        <Image Source="{Binding Icon}" Width="18" Height="18" />
+                                    </Border>
+
+                                    <StackPanel Grid.Column="1" Margin="8,0,12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding DisplayName}"
+                                                   FontSize="13.5"
+                                                   FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding TargetSummary}"
+                                                   ToolTip="{Binding TargetSummary}"
+                                                   FontSize="12"
+                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+
+                                    <ToggleButton Grid.Column="2"
+                                                  Content="{Binding MatchModeText}"
+                                                  IsChecked="{Binding MatchByPath, Mode=TwoWay}"
+                                                  IsEnabled="{Binding CanMatchByPath}"
+                                                  ToolTip="Переключение совпадения: по имени процесса (process_name) или по полному пути (process_path)"
+                                                  Style="{StaticResource PillToggleStyle}"
+                                                  VerticalAlignment="Center"
+                                                  Margin="0,0,10,0" />
+
+                                    <CheckBox Grid.Column="3"
+                                              IsChecked="{Binding Enabled, Mode=TwoWay}"
+                                              ToolTip="Включить или выключить правило"
+                                              Style="{StaticResource ToggleSwitchStyle}"
+                                              VerticalAlignment="Center"
+                                              Margin="0,0,8,0" />
+
+                                    <Button Grid.Column="4"
+                                            Content="✕"
+                                            ToolTip="Удалить правило"
+                                            Command="{Binding DataContext.RemoveAppRuleCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            CommandParameter="{Binding}"
+                                            Style="{StaticResource GhostButtonStyle}"
+                                            VerticalAlignment="Center" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <TextBlock Text="Список приложений пуст. Выберите программы из запущенных или укажите .exe вручную."
+                               Foreground="{StaticResource TextMutedBrush}"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               FontSize="13">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding AppRules.Count}" Value="0">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </Grid>
+
+            <!-- ==================== ВКЛАДКА 4: ЛОГИ И НАСТРОЙКИ ==================== -->
+            <Grid Grid.Row="2">
+                <Grid.Style>
+                    <Style TargetType="Grid">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsChecked, ElementName=NavSettings}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Grid.Style>
+
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- Настройки -->
+                <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="16,14">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="18" />
+                            <ColumnDefinition Width="260" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Настройки клиента"
+                                       FontSize="14"
+                                       FontWeight="SemiBold"
+                                       Margin="0,0,0,10" />
+                            <CheckBox Content="Запуск свёрнутым в трей"
+                                      IsChecked="{Binding StartMinimizedToTray}"
+                                      Style="{StaticResource DarkCheckBoxStyle}"
+                                      Margin="0,0,0,8" />
+                            <CheckBox Content="Сворачивать в трей при закрытии (выход через меню трея)"
+                                      IsChecked="{Binding MinimizeToTrayOnClose}"
+                                      Style="{StaticResource DarkCheckBoxStyle}"
+                                      Margin="0,0,0,8" />
+                            <CheckBox Content="Автоподключение при запуске приложения"
+                                      IsChecked="{Binding AutoConnectOnStartup}"
+                                      Style="{StaticResource DarkCheckBoxStyle}"
+                                      Margin="0,0,0,8" />
+                            <CheckBox Content="Локальная сеть напрямую (Bypass LAN)"
+                                      IsChecked="{Binding BypassLan}"
+                                      Style="{StaticResource DarkCheckBoxStyle}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Remote DNS (для VPN-трафика)"
+                                       FontSize="13"
+                                       FontWeight="SemiBold"
+                                       Margin="0,0,0,8" />
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="86" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <ComboBox Grid.Column="0"
+                                          ItemsSource="{Binding AvailableRemoteDnsTypes}"
+                                          SelectedItem="{Binding RemoteDnsType, Mode=TwoWay}"
+                                          Style="{StaticResource DarkComboBoxStyle}" />
+                                <TextBox Grid.Column="2"
+                                         Text="{Binding RemoteDnsServer, UpdateSourceTrigger=LostFocus}"
+                                         ToolTip="Адрес удалённого DNS-сервера (например, 1.1.1.1 или 8.8.8.8)"
+                                         Style="{StaticResource DarkTextBoxStyle}" />
+                            </Grid>
+
+                            <Button Content="Открыть папку data"
+                                    Command="{Binding OpenDataFolderCommand}"
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    HorizontalAlignment="Left"
+                                    Margin="0,14,0,0" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Журнал sing-box и приложения -->
+                <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Margin="0,12,0,0" Padding="14">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Логи sing-box и приложения (последние 500 строк)"
+                                       FontSize="13.5"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center" />
+                            <Button Grid.Column="1"
+                                    Content="Копировать лог"
+                                    Command="{Binding CopyLogsCommand}"
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Padding="11,5"
+                                    Margin="0,0,6,0" />
+                            <Button Grid.Column="2"
+                                    Content="Очистить"
+                                    Command="{Binding ClearLogsCommand}"
+                                    Style="{StaticResource GhostButtonStyle}" />
+                        </Grid>
+
+                        <Border Grid.Row="1"
+                                Background="{StaticResource BgInputBrush}"
+                                BorderBrush="{StaticResource BorderSubtleBrush}"
+                                BorderThickness="1"
+                                CornerRadius="7"
+                                Padding="6">
+                            <ListBox x:Name="LogsListBox"
+                                     ItemsSource="{Binding LogEntries}"
+                                     Style="{StaticResource DarkListBoxStyle}"
+                                     FontFamily="{StaticResource MonoFontFamily}"
+                                     FontSize="11.5">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Padding" Value="4,1" />
+                                        <Setter Property="Focusable" Value="False" />
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <ContentPresenter />
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding FormattedLine}" TextWrapping="Wrap">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Level}" Value="ERROR">
+                                                            <Setter Property="Foreground" Value="#FCA5A5" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Level}" Value="FATAL">
+                                                            <Setter Property="Foreground" Value="{StaticResource DangerBrush}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Level}" Value="WARN">
+                                                            <Setter Property="Foreground" Value="#FCD34D" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Level}" Value="DEBUG">
+                                                            <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Border>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>
