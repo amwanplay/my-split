@@ -253,6 +253,8 @@ public partial class App : Application
         _ = ExitApplicationAsync();
     }
 
+        private void OnMainWindowStateOrVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+        => OnMainWindowStateOrVisibilityChanged(sender, EventArgs.Empty);
     private void OnMainWindowStateOrVisibilityChanged(object? sender, EventArgs e)
     {
         if (MainWindow is null)
