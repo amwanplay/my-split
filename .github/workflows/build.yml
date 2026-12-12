@@ -1,0 +1,126 @@
+name: Build SplitBox
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-win-x64:
+    name: Build Windows x64 Portable
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish SplitBox (self-contained win-x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet publish src/SplitBox/SplitBox.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o publish
+
+      - name: Download latest official sing-box core
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+
+          $apiHeaders = @{
+            'User-Agent' = 'SplitBox-CI'
+            'Accept'     = 'application/vnd.github+json'
+          }
+          if ($env:GITHUB_TOKEN) {
+            $apiHeaders['Authorization'] = "Bearer $env:GITHUB_TOKEN"
+          }
+
+          $release = Invoke-RestMethod `
+            -Uri 'https://api.github.com/repos/SagerNet/sing-box/releases/latest' `
+            -Headers $apiHeaders
+
+          Write-Host "Latest sing-box release: $($release.tag_name)"
+
+          $asset = $release.assets |
+            Where-Object {
+              $_.name -match '^sing-box-.*-windows-amd64\.zip$' -and
+              $_.name -notmatch 'legacy'
+            } |
+            Select-Object -First 1
+
+          if (-not $asset) {
+            throw "windows-amd64.zip asset not found in SagerNet/sing-box release $($release.tag_name)"
+          }
+
+          Write-Host "Downloading $($asset.name)..."
+          $tempDir    = Join-Path $env:RUNNER_TEMP 'sing-box-download'
+          $zipPath    = Join-Path $tempDir $asset.name
+          $extractDir = Join-Path $tempDir 'extracted'
+
+          New-Item -ItemType Directory -Force -Path $tempDir, $extractDir | Out-Null
+
+          Invoke-WebRequest `
+            -Uri $asset.browser_download_url `
+            -OutFile $zipPath `
+            -Headers @{ 'User-Agent' = 'SplitBox-CI' }
+
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+
+          $singBoxExe = Get-ChildItem -Path $extractDir -Recurse -Filter 'sing-box.exe' -File |
+            Select-Object -First 1
+
+          if (-not $singBoxExe) {
+            throw "sing-box.exe was not found inside $($asset.name)"
+          }
+
+          $coreDir = Join-Path (Resolve-Path 'publish').Path 'core'
+          New-Item -ItemType Directory -Force -Path $coreDir | Out-Null
+
+          Copy-Item -Path $singBoxExe.FullName -Destination (Join-Path $coreDir 'sing-box.exe') -Force
+
+          Get-ChildItem -Path $singBoxExe.DirectoryName -Filter '*.dll' -File | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination (Join-Path $coreDir $_.Name) -Force
+            Write-Host "Bundled companion library: $($_.Name)"
+          }
+
+          Write-Host "Verifying bundled sing-box.exe:"
+          & (Join-Path $coreDir 'sing-box.exe') version
+          if ($LASTEXITCODE -ne 0) {
+            throw "sing-box.exe verification failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Package portable ZIP archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
+          $zipFile = 'dist/SplitBox-win-x64.zip'
+          if (Test-Path $zipFile) {
+            Remove-Item $zipFile -Force
+          }
+
+          Compress-Archive -Path 'publish\*' -DestinationPath $zipFile -CompressionLevel Optimal
+          $sizeMb = [Math]::Round((Get-Item $zipFile).Length / 1MB, 2)
+          Write-Host "Created $zipFile ($sizeMb MB)"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SplitBox-win-x64
+          path: dist/SplitBox-win-x64.zip
+          retention-days: 7
+          if-no-files-found: error
