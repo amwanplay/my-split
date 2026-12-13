@@ -253,7 +253,7 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="Правила, DNS или выбранный сервер изменены. Переподключитесь для применения."
+                    <TextBlock Text="Правила, DNS, QUIC или выбранный сервер изменены. Переподключитесь для применения."
                                Foreground="#FDE68A"
                                FontSize="12.5"
                                VerticalAlignment="Center"
@@ -988,63 +988,96 @@
 
                 <!-- Настройки -->
                 <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="16,14">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="18" />
-                            <ColumnDefinition Width="260" />
-                        </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="18" />
+                                <ColumnDefinition Width="248" />
+                            </Grid.ColumnDefinitions>
 
-                        <StackPanel Grid.Column="0">
-                            <TextBlock Text="Настройки клиента"
-                                       FontSize="14"
-                                       FontWeight="SemiBold"
-                                       Margin="0,0,0,10" />
-                            <CheckBox Content="Запуск свёрнутым в трей"
-                                      IsChecked="{Binding StartMinimizedToTray}"
-                                      Style="{StaticResource DarkCheckBoxStyle}"
-                                      Margin="0,0,0,8" />
-                            <CheckBox Content="Сворачивать в трей при закрытии (выход через меню трея)"
-                                      IsChecked="{Binding MinimizeToTrayOnClose}"
-                                      Style="{StaticResource DarkCheckBoxStyle}"
-                                      Margin="0,0,0,8" />
-                            <CheckBox Content="Автоподключение при запуске приложения"
-                                      IsChecked="{Binding AutoConnectOnStartup}"
-                                      Style="{StaticResource DarkCheckBoxStyle}"
-                                      Margin="0,0,0,8" />
-                            <CheckBox Content="Локальная сеть напрямую (Bypass LAN)"
-                                      IsChecked="{Binding BypassLan}"
-                                      Style="{StaticResource DarkCheckBoxStyle}" />
-                        </StackPanel>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Настройки клиента"
+                                           FontSize="14"
+                                           FontWeight="SemiBold"
+                                           Margin="0,0,0,10" />
+                                <CheckBox Content="Запуск свёрнутым в трей"
+                                          IsChecked="{Binding StartMinimizedToTray}"
+                                          Style="{StaticResource DarkCheckBoxStyle}"
+                                          Margin="0,0,0,8" />
+                                <CheckBox IsChecked="{Binding MinimizeToTrayOnClose}"
+                                          Style="{StaticResource DarkCheckBoxStyle}"
+                                          Margin="0,0,0,8">
+                                    <TextBlock Text="Сворачивать в трей при закрытии (выход через трей)"
+                                               TextWrapping="Wrap" />
+                                </CheckBox>
+                                <CheckBox Content="Автоподключение при запуске приложения"
+                                          IsChecked="{Binding AutoConnectOnStartup}"
+                                          Style="{StaticResource DarkCheckBoxStyle}"
+                                          Margin="0,0,0,8" />
+                                <CheckBox Content="Локальная сеть напрямую (Bypass LAN)"
+                                          IsChecked="{Binding BypassLan}"
+                                          Style="{StaticResource DarkCheckBoxStyle}" />
+                            </StackPanel>
 
-                        <StackPanel Grid.Column="2">
-                            <TextBlock Text="Remote DNS (для VPN-трафика)"
-                                       FontSize="13"
-                                       FontWeight="SemiBold"
-                                       Margin="0,0,0,8" />
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="86" />
-                                    <ColumnDefinition Width="8" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <ComboBox Grid.Column="0"
-                                          ItemsSource="{Binding AvailableRemoteDnsTypes}"
-                                          SelectedItem="{Binding RemoteDnsType, Mode=TwoWay}"
-                                          Style="{StaticResource DarkComboBoxStyle}" />
-                                <TextBox Grid.Column="2"
-                                         Text="{Binding RemoteDnsServer, UpdateSourceTrigger=LostFocus}"
-                                         ToolTip="Адрес удалённого DNS-сервера (например, 1.1.1.1 или 8.8.8.8)"
-                                         Style="{StaticResource DarkTextBoxStyle}" />
-                            </Grid>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Remote DNS (для VPN-трафика)"
+                                           FontSize="13"
+                                           FontWeight="SemiBold"
+                                           Margin="0,0,0,8" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="86" />
+                                        <ColumnDefinition Width="8" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox Grid.Column="0"
+                                              ItemsSource="{Binding AvailableRemoteDnsTypes}"
+                                              SelectedItem="{Binding RemoteDnsType, Mode=TwoWay}"
+                                              Style="{StaticResource DarkComboBoxStyle}" />
+                                    <TextBox Grid.Column="2"
+                                             Text="{Binding RemoteDnsServer, UpdateSourceTrigger=LostFocus}"
+                                             ToolTip="Адрес удалённого DNS-сервера (например, 1.1.1.1 или 8.8.8.8)"
+                                             Style="{StaticResource DarkTextBoxStyle}" />
+                                </Grid>
 
-                            <Button Content="Открыть папку data"
-                                    Command="{Binding OpenDataFolderCommand}"
-                                    Style="{StaticResource SecondaryButtonStyle}"
-                                    HorizontalAlignment="Left"
-                                    Margin="0,14,0,0" />
-                        </StackPanel>
-                    </Grid>
+                                <Button Content="Открыть папку data"
+                                        Command="{Binding OpenDataFolderCommand}"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        HorizontalAlignment="Left"
+                                        Margin="0,14,0,0" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Border Height="1"
+                                Background="{StaticResource BorderSubtleBrush}"
+                                Margin="0,13,0,12" />
+
+                        <!-- Блокировка QUIC -->
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                <TextBlock Text="Блокировка QUIC"
+                                           FontSize="13.5"
+                                           FontWeight="SemiBold" />
+                                <TextBlock Text="Ускоряет видео и сайты через VPN. Браузеры автоматически переключатся на более стабильный протокол"
+                                           FontSize="12"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+
+                            <CheckBox Grid.Column="1"
+                                      IsChecked="{Binding BlockQuic, Mode=TwoWay}"
+                                      ToolTip="Блокировать QUIC (UDP 443) для VPN-трафика"
+                                      Style="{StaticResource AccentToggleSwitchStyle}"
+                                      VerticalAlignment="Center" />
+                        </Grid>
+                    </StackPanel>
                 </Border>
 
                 <!-- Журнал sing-box и приложения -->
