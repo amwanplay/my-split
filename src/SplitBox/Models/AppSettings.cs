@@ -144,6 +144,11 @@ public sealed class AppSettings
 
     public bool BypassLan { get; set; } = true;
 
+    /// <summary>
+    /// Блокировка QUIC (UDP 443) для VPN-трафика: браузеры автоматически переключаются на более стабильный TCP/HTTPS.
+    /// </summary>
+    public bool BlockQuic { get; set; } = true;
+
     public void Normalize()
     {
         if (SchemaVersion < 1)
