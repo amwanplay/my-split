@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using SplitBox.Models;
@@ -52,17 +53,24 @@ public sealed class SingBoxCrashEventArgs(int exitCode, string errorSummary)
 /// Управляет жизненным циклом sing-box.exe:
 /// проверяет наличие и доступность бинарника, валидирует конфиг через sing-box check,
 /// запускает скрытый процесс, мгновенно привязывает его к Win32JobObject,
-/// собирает логи в RingLogBuffer и отслеживает неожиданные падения.
+/// выполняет корректный graceful stop через CTRL_C_EVENT для чистого закрытия Wintun-адаптера,
+/// удаляет зависший Wintun-адаптер "SplitBox" через Win32 SetupAPI вместо плодящихся копий,
+/// сбрасывает DNS-кэш Windows при подключении/отключении и собирает логи в RingLogBuffer.
 /// </summary>
 public sealed partial class SingBoxProcessManager : IDisposable
 {
     private const int CheckTimeoutMs = 10_000;
     private const int StartupProbeMs = 450;
-    private const int StopWaitTimeoutMs = 3_000;
+    private const int GracefulStopTimeoutMs = 2_500;
+    private const int ForceStopWaitTimeoutMs = 2_000;
+    private const int RestartSettleDelayMs = 400;
+    private const int TunRemovalSettleDelayMs = 500;
     private const int DisposeWaitTimeoutMs = 1_000;
     private const int RecentErrorTailLimit = 12;
+    private const uint CtrlCEvent = 0;
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly object ConsoleSignalLock = new();
 
     private readonly SettingsService _settingsService;
     private readonly SingBoxConfigGenerator _configGenerator;
@@ -70,10 +78,16 @@ public sealed partial class SingBoxProcessManager : IDisposable
 
     private Process? _process;
     private Win32JobObject? _jobObject;
+    private ServerProfile? _lastStartedServer;
+    private AppSettings? _lastStartedSettings;
+    private bool _lastEnableClashApi = true;
+    private DateTimeOffset _lastStartedAtUtc;
+
     private int _stateAsInt;
     private long _generationId;
     private int _isStopping;
     private int _startupCompleted;
+    private int _tunRecoveryAttempted;
     private int _disposed;
 
     public RingLogBuffer Logs { get; }
@@ -131,7 +145,12 @@ public sealed partial class SingBoxProcessManager : IDisposable
         bool enableClashApi = true,
         CancellationToken cancellationToken = default)
     {
-        return StartOrRestartInternalAsync(server, settings, enableClashApi, cancellationToken);
+        return StartOrRestartInternalAsync(
+            server,
+            settings,
+            enableClashApi,
+            isTunRecoveryAttempt: false,
+            cancellationToken);
     }
 
     /// <summary>
@@ -144,11 +163,17 @@ public sealed partial class SingBoxProcessManager : IDisposable
         bool enableClashApi = true,
         CancellationToken cancellationToken = default)
     {
-        return StartOrRestartInternalAsync(server, settings, enableClashApi, cancellationToken);
+        return StartOrRestartInternalAsync(
+            server,
+            settings,
+            enableClashApi,
+            isTunRecoveryAttempt: false,
+            cancellationToken);
     }
 
     /// <summary>
-    /// Корректно останавливает sing-box.exe и освобождает Win32JobObject.
+    /// Корректно останавливает sing-box.exe (сначала graceful CTRL+C для закрытия Wintun)
+    /// и освобождает Win32JobObject.
     /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
@@ -159,6 +184,7 @@ public sealed partial class SingBoxProcessManager : IDisposable
         {
             await StopLockedAsync(targetState: SingBoxState.Stopped, reason: "Отключено пользователем")
                 .ConfigureAwait(false);
+            TryFlushWindowsDnsCache();
         }
         finally
         {
@@ -268,6 +294,7 @@ public sealed partial class SingBoxProcessManager : IDisposable
         ServerProfile server,
         AppSettings settings,
         bool enableClashApi,
+        bool isTunRecoveryAttempt,
         CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -277,6 +304,11 @@ public sealed partial class SingBoxProcessManager : IDisposable
         await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (!isTunRecoveryAttempt)
+            {
+                Interlocked.Exchange(ref _tunRecoveryAttempted, 0);
+            }
+
             var exePath = _settingsService.SingBoxExePath;
             if (!File.Exists(exePath))
             {
@@ -328,11 +360,21 @@ public sealed partial class SingBoxProcessManager : IDisposable
             {
                 await StopLockedAsync(targetState: SingBoxState.Stopped, reason: "Перезапуск ядра")
                     .ConfigureAwait(false);
+                // Короткая пауза, чтобы Windows PnP гарантированно завершил удаление Wintun-адаптера.
+                await Task.Delay(RestartSettleDelayMs, cancellationToken).ConfigureAwait(false);
             }
+
+            await CleanupOrphanedCoreProcessesAsync(cancellationToken).ConfigureAwait(false);
+            await RemoveStaleTunAdapterIfPresentAsync(cancellationToken).ConfigureAwait(false);
 
             SetState(SingBoxState.Starting, $"Запуск ({server.Name})...");
             Interlocked.Exchange(ref _isStopping, 0);
             Interlocked.Exchange(ref _startupCompleted, 0);
+
+            _lastStartedServer = server;
+            _lastStartedSettings = settings;
+            _lastEnableClashApi = enableClashApi;
+            _lastStartedAtUtc = DateTimeOffset.UtcNow;
 
             var generation = Interlocked.Increment(ref _generationId);
             var recentErrors = new ConcurrentQueue<string>();
@@ -449,10 +491,14 @@ public sealed partial class SingBoxProcessManager : IDisposable
             }
 
             Interlocked.Exchange(ref _startupCompleted, 1);
+            TryFlushWindowsDnsCache();
             SetState(SingBoxState.Running, $"Подключено: {server.Name}");
 
             var pid = ActiveProcessId?.ToString() ?? "?";
-            Logs.Append("INFO", "core", $"Ядро sing-box запущено (PID {pid}, сервер: {server.Name}).");
+            Logs.Append(
+                "INFO",
+                "core",
+                $"Ядро sing-box запущено (PID {pid}, адаптер: {SingBoxConfigGenerator.TunInterfaceName}, сервер: {server.Name}).");
             return SingBoxOperationResult.Success(clashApi);
         }
         finally
@@ -481,45 +527,65 @@ public sealed partial class SingBoxProcessManager : IDisposable
         Interlocked.Increment(ref _generationId);
         SetState(SingBoxState.Stopping, reason);
 
+        var gracefulSucceeded = false;
+
         try
         {
-            if (job is not null)
+            if (proc is not null && !proc.HasExited)
             {
-                try
-                {
-                    job.Terminate(0);
-                }
-                catch
-                {
-                    if (proc is not null)
-                    {
-                        TryKillProcessQuietly(proc);
-                    }
-                }
-            }
-            else if (proc is not null)
-            {
-                TryKillProcessQuietly(proc);
+                // Сначала отправляем CTRL+C, чтобы sing-box штатно закрыл Wintun-адаптер и очистил маршруты Windows.
+                gracefulSucceeded = await TryGracefulCtrlCStopAsync(proc, GracefulStopTimeoutMs)
+                    .ConfigureAwait(false);
             }
 
-            if (proc is not null)
+            if (!gracefulSucceeded)
             {
-                try
+                if (job is not null)
                 {
-                    using var waitCts = new CancellationTokenSource(StopWaitTimeoutMs);
-                    await proc.WaitForExitAsync(waitCts.Token).ConfigureAwait(false);
+                    try
+                    {
+                        job.Terminate(0);
+                    }
+                    catch
+                    {
+                        if (proc is not null)
+                        {
+                            TryKillProcessQuietly(proc);
+                        }
+                    }
                 }
-                catch
+                else if (proc is not null)
                 {
-                    // Таймаут ожидания или уже завершившийся процесс — закрываем дескрипторы ниже.
+                    TryKillProcessQuietly(proc);
+                }
+
+                if (proc is not null)
+                {
+                    try
+                    {
+                        using var waitCts = new CancellationTokenSource(ForceStopWaitTimeoutMs);
+                        await proc.WaitForExitAsync(waitCts.Token).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Таймаут ожидания или уже завершившийся процесс — закрываем дескрипторы ниже.
+                    }
                 }
             }
         }
         finally
         {
             TerminateAndDisposeProcessResources(waitBrieflyForExit: false);
+
+            // Если процесс пришлось завершить принудительно, сразу удаляем оставшийся Wintun-адаптер "SplitBox".
+            if (!gracefulSucceeded)
+            {
+                TryCleanStaleTunSynchronously();
+            }
+
             SetState(targetState, reason);
-            Logs.Append("INFO", "core", $"Ядро sing-box остановлено ({reason}).");
+            var modeText = gracefulSucceeded ? "штатно" : "принудительно";
+            Logs.Append("INFO", "core", $"Ядро sing-box остановлено {modeText} ({reason}).");
         }
     }
 
@@ -538,6 +604,10 @@ public sealed partial class SingBoxProcessManager : IDisposable
             await Task.Delay(150).ConfigureAwait(false);
 
             string? crashSummary = null;
+            var shouldRecoverStaleTun = false;
+            ServerProfile? recoveryServer = null;
+            AppSettings? recoverySettings = null;
+            var recoveryEnableClashApi = true;
 
             try
             {
@@ -553,8 +623,30 @@ public sealed partial class SingBoxProcessManager : IDisposable
 
                     crashSummary = BuildRecentErrorSummary(recentErrors, exitCode);
                     TerminateAndDisposeProcessResources(waitBrieflyForExit: false);
-                    SetState(SingBoxState.Faulted, crashSummary);
-                    Logs.Append("ERROR", "core", $"Неожиданное завершение sing-box (код {exitCode}): {crashSummary}");
+
+                    var withinStartupWindow = (DateTimeOffset.UtcNow - _lastStartedAtUtc) < TimeSpan.FromSeconds(35);
+                    if (withinStartupWindow &&
+                        IsStaleTunAdapterError(crashSummary) &&
+                        _lastStartedServer is not null &&
+                        _lastStartedSettings is not null &&
+                        Interlocked.CompareExchange(ref _tunRecoveryAttempted, 1, 0) == 0)
+                    {
+                        shouldRecoverStaleTun = true;
+                        recoveryServer = _lastStartedServer;
+                        recoverySettings = _lastStartedSettings;
+                        recoveryEnableClashApi = _lastEnableClashApi;
+                        SetState(SingBoxState.Starting, "Очистка зависшего TUN-адаптера...");
+                        Logs.Append(
+                            "WARN",
+                            "core",
+                            $"Обнаружен зависший Wintun-адаптер «{SingBoxConfigGenerator.TunInterfaceName}». Удаляем его из Windows и повторяем запуск...");
+                    }
+                    else
+                    {
+                        SetState(SingBoxState.Faulted, crashSummary);
+                        TryFlushWindowsDnsCache();
+                        Logs.Append("ERROR", "core", $"Неожиданное завершение sing-box (код {exitCode}): {crashSummary}");
+                    }
                 }
                 finally
                 {
@@ -566,11 +658,257 @@ public sealed partial class SingBoxProcessManager : IDisposable
                 return;
             }
 
+            if (shouldRecoverStaleTun && recoveryServer is not null && recoverySettings is not null)
+            {
+                try
+                {
+                    TryCleanStaleTunSynchronously();
+                    await Task.Delay(TunRemovalSettleDelayMs).ConfigureAwait(false);
+
+                    var retryResult = await StartOrRestartInternalAsync(
+                        recoveryServer,
+                        recoverySettings,
+                        recoveryEnableClashApi,
+                        isTunRecoveryAttempt: true,
+                        CancellationToken.None).ConfigureAwait(false);
+
+                    if (!retryResult.Succeeded)
+                    {
+                        var err = retryResult.ErrorMessage ?? crashSummary ?? "Не удалось восстановить TUN-адаптер.";
+                        SetState(SingBoxState.Faulted, err);
+                        UnexpectedExit?.Invoke(this, new SingBoxCrashEventArgs(exitCode, err));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SetState(SingBoxState.Faulted, ex.Message);
+                    UnexpectedExit?.Invoke(this, new SingBoxCrashEventArgs(exitCode, ex.Message));
+                }
+
+                return;
+            }
+
             if (crashSummary is not null)
             {
                 UnexpectedExit?.Invoke(this, new SingBoxCrashEventArgs(exitCode, crashSummary));
             }
         });
+    }
+
+    private async Task RemoveStaleTunAdapterIfPresentAsync(CancellationToken cancellationToken)
+    {
+        var result = await Task.Run(
+            () => Win32TunCleaner.RemoveStaleAdapters(SingBoxConfigGenerator.TunInterfaceName),
+            cancellationToken).ConfigureAwait(false);
+
+        foreach (var msg in result.Messages)
+        {
+            Logs.Append(result.RemovedCount > 0 ? "WARN" : "INFO", "tun", msg);
+        }
+
+        if (result.RemovedCount > 0)
+        {
+            // Даём Windows PnP завершить удаление устройства перед созданием нового адаптера.
+            await Task.Delay(TunRemovalSettleDelayMs, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private void TryCleanStaleTunSynchronously()
+    {
+        try
+        {
+            var result = Win32TunCleaner.RemoveStaleAdapters(SingBoxConfigGenerator.TunInterfaceName);
+            foreach (var msg in result.Messages)
+            {
+                Logs.Append(result.RemovedCount > 0 ? "WARN" : "INFO", "tun", msg);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logs.Append("WARN", "tun", $"Ошибка очистки Wintun-адаптера: {ex.Message}");
+        }
+    }
+
+    private async Task CleanupOrphanedCoreProcessesAsync(CancellationToken cancellationToken)
+    {
+        var expectedPath = Path.GetFullPath(_settingsService.SingBoxExePath);
+        Process[] candidates;
+        try
+        {
+            candidates = Process.GetProcessesByName("sing-box");
+        }
+        catch
+        {
+            return;
+        }
+
+        var currentPid = ActiveProcessId;
+        var orphans = new List<Process>();
+
+        foreach (var proc in candidates)
+        {
+            try
+            {
+                if (currentPid.HasValue && proc.Id == currentPid.Value)
+                {
+                    proc.Dispose();
+                    continue;
+                }
+
+                var procPath = TryGetProcessImagePathSafe(proc);
+                if (!string.IsNullOrEmpty(procPath) &&
+                    Path.GetFullPath(procPath).Equals(expectedPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    orphans.Add(proc);
+                    continue;
+                }
+            }
+            catch
+            {
+                // Процесс недоступен или уже завершился.
+            }
+
+            proc.Dispose();
+        }
+
+        if (orphans.Count == 0)
+        {
+            return;
+        }
+
+        Logs.Append("WARN", "core", $"Найдены незавершённые экземпляры sing-box.exe ({orphans.Count}), выполняется очистка...");
+
+        foreach (var orphan in orphans)
+        {
+            try
+            {
+                var stopped = await TryGracefulCtrlCStopAsync(orphan, 1500).ConfigureAwait(false);
+                if (!stopped)
+                {
+                    TryKillProcessQuietly(orphan);
+                    using var waitCts = new CancellationTokenSource(1000);
+                    await orphan.WaitForExitAsync(waitCts.Token).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+                TryKillProcessQuietly(orphan);
+            }
+            finally
+            {
+                orphan.Dispose();
+            }
+        }
+
+        await Task.Delay(RestartSettleDelayMs, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> TryGracefulCtrlCStopAsync(Process process, int timeoutMs)
+    {
+        try
+        {
+            if (process.HasExited)
+            {
+                return true;
+            }
+        }
+        catch
+        {
+            return true;
+        }
+
+        var pid = (uint)process.Id;
+        bool attached;
+
+        lock (ConsoleSignalLock)
+        {
+            FreeConsole();
+            attached = AttachConsole(pid);
+            if (attached)
+            {
+                SetConsoleCtrlHandler(IntPtr.Zero, add: true);
+                GenerateConsoleCtrlEvent(CtrlCEvent, dwProcessGroupId: 0);
+            }
+        }
+
+        if (!attached)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var cts = new CancellationTokenSource(timeoutMs);
+            await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                return process.HasExited;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+        catch
+        {
+            try
+            {
+                return process.HasExited;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+        finally
+        {
+            lock (ConsoleSignalLock)
+            {
+                FreeConsole();
+                SetConsoleCtrlHandler(IntPtr.Zero, add: false);
+            }
+        }
+    }
+
+    private static bool IsStaleTunAdapterError(string? summary)
+    {
+        if (string.IsNullOrWhiteSpace(summary))
+        {
+            return false;
+        }
+
+        return summary.Contains("configure tun interface", StringComparison.OrdinalIgnoreCase) &&
+               (summary.Contains("Cannot create a file when that file already exists", StringComparison.OrdinalIgnoreCase) ||
+                summary.Contains("open existing adapter", StringComparison.OrdinalIgnoreCase) ||
+                summary.Contains("Element not found", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void TryFlushWindowsDnsCache()
+    {
+        try
+        {
+            DnsFlushResolverCache();
+        }
+        catch
+        {
+            // Ошибка очистки системного DNS-кэша не критична.
+        }
+    }
+
+    private static string? TryGetProcessImagePathSafe(Process process)
+    {
+        try
+        {
+            return process.MainModule?.FileName;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private void TerminateAndDisposeProcessResources(bool waitBrieflyForExit)
@@ -819,4 +1157,24 @@ public sealed partial class SingBoxProcessManager : IDisposable
 
     [GeneratedRegex(@"\x1B\[[0-9;]*[A-Za-z]")]
     private static partial Regex AnsiEscapeRegex();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AttachConsole(uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FreeConsole();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GenerateConsoleCtrlEvent(uint dwCtrlEvent, uint dwProcessGroupId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetConsoleCtrlHandler(IntPtr handlerRoutine, [MarshalAs(UnmanagedType.Bool)] bool add);
+
+    [DllImport("dnsapi.dll", EntryPoint = "DnsFlushResolverCache")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DnsFlushResolverCache();
 }
