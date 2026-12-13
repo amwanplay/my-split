@@ -23,11 +23,15 @@ public sealed record ClashApiEndpoint(string Host, int Port, string Secret)
 
 /// <summary>
 /// Генератор актуальной конфигурации JSON для sing-box 1.12–1.15+
-/// с поддержкой per-app split tunneling (Whitelist / Blacklist) без DNS-утечек и устаревших полей.
+/// с поддержкой per-app split tunneling (Whitelist / Blacklist), блокировки QUIC,
+/// защиты от DNS/IPv6-утечек и без устаревших полей.
 /// </summary>
 public sealed class SingBoxConfigGenerator
 {
-    private const string TunAddressCidr = "172.18.0.1/30";
+    public const string TunInterfaceName = "SplitBox";
+
+    private const string TunIpv4AddressCidr = "172.18.0.1/30";
+    private const string TunIpv6AddressCidr = "fdfe:dcba:9876::1/126";
     private const string ProxyTag = "proxy";
     private const string DirectTag = "direct";
     private const string RemoteDnsTag = "remote";
@@ -45,12 +49,13 @@ public sealed class SingBoxConfigGenerator
         "intranet",
         "corp"
     ];
- private static readonly JsonSerializerOptions PrettyJsonOptions = new()
- {
-     WriteIndented = true,
-     Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-     TypeInfoResolver = new DefaultJsonTypeInfoResolver()
- };
+
+    private static readonly JsonSerializerOptions PrettyJsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver()
+    };
 
     /// <summary>
     /// Выделяет свободный локальный TCP-порт на 127.0.0.1 и криптостойкий случайный secret для Clash API.
@@ -202,43 +207,17 @@ public sealed class SingBoxConfigGenerator
             ["server"] = LocalDnsTag
         });
 
-        string finalDns;
-
-        if (settings.RoutingMode == RoutingMode.Whitelist)
+        // Сам клиент и ядро sing-box всегда используют локальный DNS (адрес VPN-сервера резолвится через default_domain_resolver).
+        rules.Add(new JsonObject
         {
-            // Whitelist: DNS выбранных приложений идёт через удалённый DoH поверх proxy, остальное — через local.
-            if (processNames.Count > 0)
-            {
-                rules.Add(new JsonObject
-                {
-                    ["process_name"] = ToJsonArray(processNames),
-                    ["action"] = "route",
-                    ["server"] = RemoteDnsTag
-                });
-            }
+            ["process_name"] = ToJsonArray(selfProcessNames),
+            ["action"] = "route",
+            ["server"] = LocalDnsTag
+        });
 
-            if (processPaths.Count > 0)
-            {
-                rules.Add(new JsonObject
-                {
-                    ["process_path"] = ToJsonArray(processPaths),
-                    ["action"] = "route",
-                    ["server"] = RemoteDnsTag
-                });
-            }
-
-            finalDns = LocalDnsTag;
-        }
-        else
+        // В режиме Blacklist исключённые приложения с собственным UDP/53 DNS идут в local.
+        if (settings.RoutingMode == RoutingMode.Blacklist)
         {
-            // Blacklist: исключаем сам клиент, sing-box.exe и выбранные приложения в local, остальное — в remote.
-            rules.Add(new JsonObject
-            {
-                ["process_name"] = ToJsonArray(selfProcessNames),
-                ["action"] = "route",
-                ["server"] = LocalDnsTag
-            });
-
             if (processNames.Count > 0)
             {
                 rules.Add(new JsonObject
@@ -258,15 +237,16 @@ public sealed class SingBoxConfigGenerator
                     ["server"] = LocalDnsTag
                 });
             }
-
-            finalDns = RemoteDnsTag;
         }
 
+        // ВАЖНО для Windows: системная служба DNS Client (svchost.exe) отправляет DNS-запросы от имени браузеров и приложений.
+        // Поэтому в обоих режимах (Whitelist и Blacklist) final DNS должен идти через remote (DoH поверх proxy),
+        // иначе приложения из Whitelist получают локальные GeoDNS-ответы от провайдера (проблема с Google AI Studio и т.д.).
         return new JsonObject
         {
             ["servers"] = new JsonArray(remoteServerObj, localServerObj),
             ["rules"] = rules,
-            ["final"] = finalDns,
+            ["final"] = RemoteDnsTag,
             ["strategy"] = dns.Strategy
         };
     }
@@ -343,6 +323,11 @@ public sealed class SingBoxConfigGenerator
             ["detour"] = ProxyTag
         };
 
+        if (!IPAddress.TryParse(host, out _))
+        {
+            serverObj["domain_resolver"] = LocalDnsTag;
+        }
+
         if (type == "https")
         {
             serverObj["path"] = path;
@@ -375,11 +360,19 @@ public sealed class SingBoxConfigGenerator
 
     private static JsonArray BuildInboundsSection(AppSettings settings)
     {
+        var addresses = new JsonArray(TunIpv4AddressCidr);
+        if (Socket.OSSupportsIPv6)
+        {
+            // Захватываем и IPv6 в TUN, чтобы браузеры (Google/YouTube/AI Studio) не утекали мимо VPN через IPv6 провайдера.
+            addresses.Add(TunIpv6AddressCidr);
+        }
+
         var tunInbound = new JsonObject
         {
             ["type"] = "tun",
             ["tag"] = "tun-in",
-            ["address"] = new JsonArray(TunAddressCidr),
+            ["interface_name"] = TunInterfaceName,
+            ["address"] = addresses,
             ["mtu"] = settings.TunMtu,
             ["auto_route"] = true,
             ["strict_route"] = settings.StrictRoute
@@ -795,15 +788,77 @@ public sealed class SingBoxConfigGenerator
             });
         }
 
-        var matchedOutbound = settings.RoutingMode == RoutingMode.Whitelist ? ProxyTag : DirectTag;
-        var finalOutbound = settings.RoutingMode == RoutingMode.Whitelist ? DirectTag : ProxyTag;
+        if (settings.RoutingMode == RoutingMode.Whitelist)
+        {
+            // Блокируем QUIC только для приложений, которые направляются через VPN, не затрагивая прямой трафик.
+            if (processNames.Count > 0)
+            {
+                if (settings.BlockQuic)
+                {
+                    rules.Add(new JsonObject
+                    {
+                        ["process_name"] = ToJsonArray(processNames),
+                        ["protocol"] = "quic",
+                        ["action"] = "reject"
+                    });
+                    rules.Add(new JsonObject
+                    {
+                        ["process_name"] = ToJsonArray(processNames),
+                        ["network"] = "udp",
+                        ["port"] = 443,
+                        ["action"] = "reject"
+                    });
+                }
 
+                rules.Add(new JsonObject
+                {
+                    ["process_name"] = ToJsonArray(processNames),
+                    ["outbound"] = ProxyTag
+                });
+            }
+
+            if (processPaths.Count > 0)
+            {
+                if (settings.BlockQuic)
+                {
+                    rules.Add(new JsonObject
+                    {
+                        ["process_path"] = ToJsonArray(processPaths),
+                        ["protocol"] = "quic",
+                        ["action"] = "reject"
+                    });
+                    rules.Add(new JsonObject
+                    {
+                        ["process_path"] = ToJsonArray(processPaths),
+                        ["network"] = "udp",
+                        ["port"] = 443,
+                        ["action"] = "reject"
+                    });
+                }
+
+                rules.Add(new JsonObject
+                {
+                    ["process_path"] = ToJsonArray(processPaths),
+                    ["outbound"] = ProxyTag
+                });
+            }
+
+            return new JsonObject
+            {
+                ["auto_detect_interface"] = true,
+                ["default_domain_resolver"] = LocalDnsTag,
+                ["rules"] = rules,
+                ["final"] = DirectTag
+            };
+        }
+
+        // Режим Blacklist: сначала исключённые приложения идут напрямую, затем (при включённой опции) блокируется QUIC для всего VPN-трафика.
         if (processNames.Count > 0)
         {
             rules.Add(new JsonObject
             {
                 ["process_name"] = ToJsonArray(processNames),
-                ["outbound"] = matchedOutbound
+                ["outbound"] = DirectTag
             });
         }
 
@@ -812,7 +867,22 @@ public sealed class SingBoxConfigGenerator
             rules.Add(new JsonObject
             {
                 ["process_path"] = ToJsonArray(processPaths),
-                ["outbound"] = matchedOutbound
+                ["outbound"] = DirectTag
+            });
+        }
+
+        if (settings.BlockQuic)
+        {
+            rules.Add(new JsonObject
+            {
+                ["protocol"] = "quic",
+                ["action"] = "reject"
+            });
+            rules.Add(new JsonObject
+            {
+                ["network"] = "udp",
+                ["port"] = 443,
+                ["action"] = "reject"
             });
         }
 
@@ -821,7 +891,7 @@ public sealed class SingBoxConfigGenerator
             ["auto_detect_interface"] = true,
             ["default_domain_resolver"] = LocalDnsTag,
             ["rules"] = rules,
-            ["final"] = finalOutbound
+            ["final"] = ProxyTag
         };
     }
 
