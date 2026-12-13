@@ -544,6 +544,23 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    public bool BlockQuic
+    {
+        get => Settings.BlockQuic;
+        set
+        {
+            if (Settings.BlockQuic == value)
+            {
+                return;
+            }
+
+            Settings.BlockQuic = value;
+            OnPropertyChanged();
+            SaveSettingsQuietly();
+            MarkPendingChangesIfConnected();
+        }
+    }
+
     public bool StrictRoute
     {
         get => Settings.StrictRoute;
