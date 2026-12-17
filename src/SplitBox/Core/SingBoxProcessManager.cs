@@ -54,7 +54,8 @@ public sealed class SingBoxCrashEventArgs(int exitCode, string errorSummary)
 /// проверяет наличие и доступность бинарника, валидирует конфиг через sing-box check,
 /// запускает скрытый процесс, мгновенно привязывает его к Win32JobObject,
 /// выполняет корректный graceful stop через CTRL_C_EVENT для чистого закрытия Wintun-адаптера,
-/// удаляет зависший Wintun-адаптер "SplitBox" через Win32 SetupAPI вместо плодящихся копий,
+/// удаляет зависший Wintun-адаптер "SplitBox" через Win32 SetupAPI,
+/// автоматически откатывается на IPv4-only TUN при отключённом IPv6 в Windows,
 /// сбрасывает DNS-кэш Windows при подключении/отключении и собирает логи в RingLogBuffer.
 /// </summary>
 public sealed partial class SingBoxProcessManager : IDisposable
@@ -88,6 +89,7 @@ public sealed partial class SingBoxProcessManager : IDisposable
     private int _isStopping;
     private int _startupCompleted;
     private int _tunRecoveryAttempted;
+    private int _tunIpv6Unsupported;
     private int _disposed;
 
     public RingLogBuffer Logs { get; }
@@ -309,202 +311,242 @@ public sealed partial class SingBoxProcessManager : IDisposable
                 Interlocked.Exchange(ref _tunRecoveryAttempted, 0);
             }
 
-            var exePath = _settingsService.SingBoxExePath;
-            if (!File.Exists(exePath))
+            var useTunIpv6 = Volatile.Read(ref _tunIpv6Unsupported) == 0 &&
+                             SingBoxConfigGenerator.IsWindowsIpv6Available();
+
+            var result = await LaunchCoreLockedAsync(
+                server,
+                settings,
+                enableClashApi,
+                includeTunIpv6: useTunIpv6,
+                cancellationToken).ConfigureAwait(false);
+
+            if (!result.Succeeded && useTunIpv6 && IsTunIpv6AddressError(result.ErrorMessage))
             {
-                var missingMsg = BuildMissingCoreMessage(exePath);
-                Logs.Append("ERROR", "core", missingMsg);
-                return SingBoxOperationResult.Failure(missingMsg);
+                Volatile.Write(ref _tunIpv6Unsupported, 1);
+                Logs.Append(
+                    "WARN",
+                    "tun",
+                    "IPv6 недоступен на интерфейсе Wintun. Автоматический перезапуск в режиме IPv4-only...");
+
+                await RemoveStaleTunAdapterIfPresentAsync(cancellationToken).ConfigureAwait(false);
+
+                result = await LaunchCoreLockedAsync(
+                    server,
+                    settings,
+                    enableClashApi,
+                    includeTunIpv6: false,
+                    cancellationToken).ConfigureAwait(false);
             }
 
-            ClashApiEndpoint? clashApi = null;
-            string configJson;
-
-            try
-            {
-                if (enableClashApi)
-                {
-                    clashApi = SingBoxConfigGenerator.AllocateLoopbackClashApi();
-                }
-
-                configJson = _configGenerator.Generate(server, settings, clashApi);
-            }
-            catch (Exception ex)
-            {
-                Logs.Append("ERROR", "config", $"Ошибка генерации конфигурации: {ex.Message}");
-                return SingBoxOperationResult.Failure(ex.Message);
-            }
-
-            var activeConfigPath = _settingsService.ActiveConfigPath;
-            try
-            {
-                WriteConfigAtomically(activeConfigPath, configJson);
-            }
-            catch (Exception ex)
-            {
-                var ioMsg = $"Не удалось сохранить конфигурацию в {activeConfigPath}: {ex.Message}";
-                Logs.Append("ERROR", "config", ioMsg);
-                return SingBoxOperationResult.Failure(ioMsg);
-            }
-
-            Logs.Append("INFO", "core", "Проверка конфигурации через sing-box check...");
-            var checkResult = await CheckConfigAsync(activeConfigPath, cancellationToken).ConfigureAwait(false);
-            if (!checkResult.IsValid)
-            {
-                var checkError = $"Ошибка валидации конфигурации sing-box:\n{checkResult.ErrorMessage}";
-                Logs.Append("ERROR", "check", checkResult.ErrorMessage ?? "Неизвестная ошибка проверки.");
-                return SingBoxOperationResult.Failure(checkError);
-            }
-
-            if (_process is not null)
-            {
-                await StopLockedAsync(targetState: SingBoxState.Stopped, reason: "Перезапуск ядра")
-                    .ConfigureAwait(false);
-                // Короткая пауза, чтобы Windows PnP гарантированно завершил удаление Wintun-адаптера.
-                await Task.Delay(RestartSettleDelayMs, cancellationToken).ConfigureAwait(false);
-            }
-
-            await CleanupOrphanedCoreProcessesAsync(cancellationToken).ConfigureAwait(false);
-            await RemoveStaleTunAdapterIfPresentAsync(cancellationToken).ConfigureAwait(false);
-
-            SetState(SingBoxState.Starting, $"Запуск ({server.Name})...");
-            Interlocked.Exchange(ref _isStopping, 0);
-            Interlocked.Exchange(ref _startupCompleted, 0);
-
-            _lastStartedServer = server;
-            _lastStartedSettings = settings;
-            _lastEnableClashApi = enableClashApi;
-            _lastStartedAtUtc = DateTimeOffset.UtcNow;
-
-            var generation = Interlocked.Increment(ref _generationId);
-            var recentErrors = new ConcurrentQueue<string>();
-            var exitedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = exePath,
-                WorkingDirectory = _settingsService.CoreDirectory,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8
-            };
-            psi.ArgumentList.Add("run");
-            psi.ArgumentList.Add("-c");
-            psi.ArgumentList.Add(activeConfigPath);
-
-            var process = new Process
-            {
-                StartInfo = psi,
-                EnableRaisingEvents = true
-            };
-
-            Win32JobObject? jobObject = null;
-
-            process.OutputDataReceived += (_, e) =>
-            {
-                if (e.Data is not null)
-                {
-                    HandleProcessLine(e.Data, isErrorStream: false, recentErrors);
-                }
-            };
-
-            process.ErrorDataReceived += (_, e) =>
-            {
-                if (e.Data is not null)
-                {
-                    HandleProcessLine(e.Data, isErrorStream: true, recentErrors);
-                }
-            };
-
-            process.Exited += (_, _) =>
-            {
-                var code = SafeGetExitCode(process);
-                exitedTcs.TrySetResult(code);
-                OnProcessExitedCallback(generation, code, recentErrors);
-            };
-
-            try
-            {
-                jobObject = new Win32JobObject();
-
-                if (!process.Start())
-                {
-                    jobObject.Dispose();
-                    process.Dispose();
-                    SetState(SingBoxState.Faulted, "Не удалось запустить процесс sing-box.exe");
-                    return SingBoxOperationResult.Failure("Не удалось запустить процесс sing-box.exe.");
-                }
-
-                // Немедленно привязываем процесс к Job Object с JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
-                jobObject.AssignProcess(process);
-
-                process.BeginOutputReadLine();
-                process.BeginErrorReadLine();
-
-                _process = process;
-                _jobObject = jobObject;
-                ActiveClashApi = clashApi;
-                ActiveServer = server;
-            }
-            catch (Exception ex)
-            {
-                TryKillProcessQuietly(process);
-                jobObject?.Dispose();
-                process.Dispose();
-
-                _process = null;
-                _jobObject = null;
-                ActiveClashApi = null;
-                ActiveServer = null;
-
-                var startError = FormatCoreLaunchException(ex, exePath);
-                Logs.Append("ERROR", "core", startError);
-                SetState(SingBoxState.Faulted, startError);
-                return SingBoxOperationResult.Failure(startError);
-            }
-
-            var delayTask = Task.Delay(StartupProbeMs, cancellationToken);
-            var completed = await Task.WhenAny(exitedTcs.Task, delayTask).ConfigureAwait(false);
-
-            if (completed == exitedTcs.Task)
-            {
-                await Task.Delay(150, CancellationToken.None).ConfigureAwait(false);
-
-                var exitCode = await exitedTcs.Task.ConfigureAwait(false);
-                var summary = BuildRecentErrorSummary(recentErrors, exitCode);
-
-                Interlocked.Exchange(ref _isStopping, 1);
-                TerminateAndDisposeProcessResources(waitBrieflyForExit: false);
-                SetState(SingBoxState.Faulted, summary);
-
-                Logs.Append("ERROR", "core", $"Ядро sing-box завершилось при запуске (код {exitCode}).");
-                return SingBoxOperationResult.Failure($"Ядро sing-box не смогло запуститься:\n{summary}");
-            }
-
-            if (cancellationToken.IsCancellationRequested)
-            {
-                await StopLockedAsync(SingBoxState.Stopped, "Запуск отменён").ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-            }
-
-            Interlocked.Exchange(ref _startupCompleted, 1);
-            TryFlushWindowsDnsCache();
-            SetState(SingBoxState.Running, $"Подключено: {server.Name}");
-
-            var pid = ActiveProcessId?.ToString() ?? "?";
-            Logs.Append(
-                "INFO",
-                "core",
-                $"Ядро sing-box запущено (PID {pid}, адаптер: {SingBoxConfigGenerator.TunInterfaceName}, сервер: {server.Name}).");
-            return SingBoxOperationResult.Success(clashApi);
+            return result;
         }
         finally
         {
             _lifecycleLock.Release();
         }
+    }
+
+    private async Task<SingBoxOperationResult> LaunchCoreLockedAsync(
+        ServerProfile server,
+        AppSettings settings,
+        bool enableClashApi,
+        bool includeTunIpv6,
+        CancellationToken cancellationToken)
+    {
+        var exePath = _settingsService.SingBoxExePath;
+        if (!File.Exists(exePath))
+        {
+            var missingMsg = BuildMissingCoreMessage(exePath);
+            Logs.Append("ERROR", "core", missingMsg);
+            return SingBoxOperationResult.Failure(missingMsg);
+        }
+
+        ClashApiEndpoint? clashApi = null;
+        string configJson;
+
+        try
+        {
+            if (enableClashApi)
+            {
+                clashApi = SingBoxConfigGenerator.AllocateLoopbackClashApi();
+            }
+
+            configJson = _configGenerator.Generate(server, settings, clashApi, includeTunIpv6);
+        }
+        catch (Exception ex)
+        {
+            Logs.Append("ERROR", "config", $"Ошибка генерации конфигурации: {ex.Message}");
+            return SingBoxOperationResult.Failure(ex.Message);
+        }
+
+        var activeConfigPath = _settingsService.ActiveConfigPath;
+        try
+        {
+            WriteConfigAtomically(activeConfigPath, configJson);
+        }
+        catch (Exception ex)
+        {
+            var ioMsg = $"Не удалось сохранить конфигурацию в {activeConfigPath}: {ex.Message}";
+            Logs.Append("ERROR", "config", ioMsg);
+            return SingBoxOperationResult.Failure(ioMsg);
+        }
+
+        Logs.Append("INFO", "core", "Проверка конфигурации через sing-box check...");
+        var checkResult = await CheckConfigAsync(activeConfigPath, cancellationToken).ConfigureAwait(false);
+        if (!checkResult.IsValid)
+        {
+            var checkError = $"Ошибка валидации конфигурации sing-box:\n{checkResult.ErrorMessage}";
+            Logs.Append("ERROR", "check", checkResult.ErrorMessage ?? "Неизвестная ошибка проверки.");
+            return SingBoxOperationResult.Failure(checkError);
+        }
+
+        if (_process is not null)
+        {
+            await StopLockedAsync(targetState: SingBoxState.Stopped, reason: "Перезапуск ядра")
+                .ConfigureAwait(false);
+            // Короткая пауза, чтобы Windows PnP гарантированно завершил удаление Wintun-адаптера.
+            await Task.Delay(RestartSettleDelayMs, cancellationToken).ConfigureAwait(false);
+        }
+
+        await CleanupOrphanedCoreProcessesAsync(cancellationToken).ConfigureAwait(false);
+        await RemoveStaleTunAdapterIfPresentAsync(cancellationToken).ConfigureAwait(false);
+
+        SetState(SingBoxState.Starting, $"Запуск ({server.Name})...");
+        Interlocked.Exchange(ref _isStopping, 0);
+        Interlocked.Exchange(ref _startupCompleted, 0);
+
+        _lastStartedServer = server;
+        _lastStartedSettings = settings;
+        _lastEnableClashApi = enableClashApi;
+        _lastStartedAtUtc = DateTimeOffset.UtcNow;
+
+        var generation = Interlocked.Increment(ref _generationId);
+        var recentErrors = new ConcurrentQueue<string>();
+        var exitedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = exePath,
+            WorkingDirectory = _settingsService.CoreDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        psi.ArgumentList.Add("run");
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(activeConfigPath);
+
+        var process = new Process
+        {
+            StartInfo = psi,
+            EnableRaisingEvents = true
+        };
+
+        Win32JobObject? jobObject = null;
+
+        process.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data is not null)
+            {
+                HandleProcessLine(e.Data, isErrorStream: false, recentErrors);
+            }
+        };
+
+        process.ErrorDataReceived += (_, e) =>
+        {
+            if (e.Data is not null)
+            {
+                HandleProcessLine(e.Data, isErrorStream: true, recentErrors);
+            }
+        };
+
+        process.Exited += (_, _) =>
+        {
+            var code = SafeGetExitCode(process);
+            exitedTcs.TrySetResult(code);
+            OnProcessExitedCallback(generation, code, recentErrors);
+        };
+
+        try
+        {
+            jobObject = new Win32JobObject();
+
+            if (!process.Start())
+            {
+                jobObject.Dispose();
+                process.Dispose();
+                SetState(SingBoxState.Faulted, "Не удалось запустить процесс sing-box.exe");
+                return SingBoxOperationResult.Failure("Не удалось запустить процесс sing-box.exe.");
+            }
+
+            // Немедленно привязываем процесс к Job Object с JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+            jobObject.AssignProcess(process);
+
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+
+            _process = process;
+            _jobObject = jobObject;
+            ActiveClashApi = clashApi;
+            ActiveServer = server;
+        }
+        catch (Exception ex)
+        {
+            TryKillProcessQuietly(process);
+            jobObject?.Dispose();
+            process.Dispose();
+
+            _process = null;
+            _jobObject = null;
+            ActiveClashApi = null;
+            ActiveServer = null;
+
+            var startError = FormatCoreLaunchException(ex, exePath);
+            Logs.Append("ERROR", "core", startError);
+            SetState(SingBoxState.Faulted, startError);
+            return SingBoxOperationResult.Failure(startError);
+        }
+
+        var delayTask = Task.Delay(StartupProbeMs, cancellationToken);
+        var completed = await Task.WhenAny(exitedTcs.Task, delayTask).ConfigureAwait(false);
+
+        if (completed == exitedTcs.Task)
+        {
+            await Task.Delay(150, CancellationToken.None).ConfigureAwait(false);
+
+            var exitCode = await exitedTcs.Task.ConfigureAwait(false);
+            var summary = BuildRecentErrorSummary(recentErrors, exitCode);
+
+            Interlocked.Exchange(ref _isStopping, 1);
+            TerminateAndDisposeProcessResources(waitBrieflyForExit: false);
+            TryCleanStaleTunSynchronously();
+            SetState(SingBoxState.Faulted, summary);
+
+            Logs.Append("ERROR", "core", $"Ядро sing-box завершилось при запуске (код {exitCode}).");
+            return SingBoxOperationResult.Failure($"Ядро sing-box не смогло запуститься:\n{summary}");
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            await StopLockedAsync(SingBoxState.Stopped, "Запуск отменён").ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        Interlocked.Exchange(ref _startupCompleted, 1);
+        TryFlushWindowsDnsCache();
+        SetState(SingBoxState.Running, $"Подключено: {server.Name}");
+
+        var pid = ActiveProcessId?.ToString() ?? "?";
+        var stackMode = includeTunIpv6 ? "IPv4+IPv6" : "IPv4";
+        Logs.Append(
+            "INFO",
+            "core",
+            $"Ядро sing-box запущено (PID {pid}, адаптер: {SingBoxConfigGenerator.TunInterfaceName}, стек: {stackMode}, сервер: {server.Name}).");
+        return SingBoxOperationResult.Success(clashApi);
     }
 
     private async Task StopLockedAsync(SingBoxState targetState, string reason)
@@ -604,7 +646,7 @@ public sealed partial class SingBoxProcessManager : IDisposable
             await Task.Delay(150).ConfigureAwait(false);
 
             string? crashSummary = null;
-            var shouldRecoverStaleTun = false;
+            var shouldRecoverTun = false;
             ServerProfile? recoveryServer = null;
             AppSettings? recoverySettings = null;
             var recoveryEnableClashApi = true;
@@ -625,21 +667,37 @@ public sealed partial class SingBoxProcessManager : IDisposable
                     TerminateAndDisposeProcessResources(waitBrieflyForExit: false);
 
                     var withinStartupWindow = (DateTimeOffset.UtcNow - _lastStartedAtUtc) < TimeSpan.FromSeconds(35);
+                    var isIpv6Err = IsTunIpv6AddressError(crashSummary);
+                    var isStaleTunErr = IsStaleTunAdapterError(crashSummary);
+
                     if (withinStartupWindow &&
-                        IsStaleTunAdapterError(crashSummary) &&
+                        (isIpv6Err || isStaleTunErr) &&
                         _lastStartedServer is not null &&
                         _lastStartedSettings is not null &&
                         Interlocked.CompareExchange(ref _tunRecoveryAttempted, 1, 0) == 0)
                     {
-                        shouldRecoverStaleTun = true;
+                        shouldRecoverTun = true;
                         recoveryServer = _lastStartedServer;
                         recoverySettings = _lastStartedSettings;
                         recoveryEnableClashApi = _lastEnableClashApi;
-                        SetState(SingBoxState.Starting, "Очистка зависшего TUN-адаптера...");
-                        Logs.Append(
-                            "WARN",
-                            "core",
-                            $"Обнаружен зависший Wintun-адаптер «{SingBoxConfigGenerator.TunInterfaceName}». Удаляем его из Windows и повторяем запуск...");
+
+                        if (isIpv6Err)
+                        {
+                            Volatile.Write(ref _tunIpv6Unsupported, 1);
+                            SetState(SingBoxState.Starting, "Переход на IPv4-only TUN...");
+                            Logs.Append(
+                                "WARN",
+                                "tun",
+                                "IPv6 недоступен на интерфейсе Wintun. Автоматический перезапуск в режиме IPv4-only...");
+                        }
+                        else
+                        {
+                            SetState(SingBoxState.Starting, "Очистка зависшего TUN-адаптера...");
+                            Logs.Append(
+                                "WARN",
+                                "core",
+                                $"Обнаружен зависший Wintun-адаптер «{SingBoxConfigGenerator.TunInterfaceName}». Удаляем его из Windows и повторяем запуск...");
+                        }
                     }
                     else
                     {
@@ -658,7 +716,7 @@ public sealed partial class SingBoxProcessManager : IDisposable
                 return;
             }
 
-            if (shouldRecoverStaleTun && recoveryServer is not null && recoverySettings is not null)
+            if (shouldRecoverTun && recoveryServer is not null && recoverySettings is not null)
             {
                 try
                 {
@@ -874,9 +932,25 @@ public sealed partial class SingBoxProcessManager : IDisposable
         }
     }
 
+    private static bool IsTunIpv6AddressError(string? summary)
+    {
+        if (string.IsNullOrWhiteSpace(summary))
+        {
+            return false;
+        }
+
+        return summary.Contains("set ipv6 address", StringComparison.OrdinalIgnoreCase) &&
+               summary.Contains("Element not found", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool IsStaleTunAdapterError(string? summary)
     {
         if (string.IsNullOrWhiteSpace(summary))
+        {
+            return false;
+        }
+
+        if (IsTunIpv6AddressError(summary))
         {
             return false;
         }
@@ -1046,7 +1120,7 @@ public sealed partial class SingBoxProcessManager : IDisposable
             {
                 2 or 3 => BuildMissingCoreMessage(exePath),
                 5 => $"Доступ к ядру sing-box.exe запрещён (Win32 код 5).\n" +
-                     $"Вероятно, файл заблокирован антивирусом или Защитником Windows. Добавьте «{exePath}» в исключения и проверьте права доступа.",
+                     $"Вероятно, файл заблокирован антивисом или Защитником Windows. Добавьте «{exePath}» в исключения и проверьте права доступа.",
                 32 => $"Файл ядра sing-box.exe временно занят другим процессом или проверяется антивирусом (Win32 код 32). Повторите попытку через пару секунд.",
                 193 => $"Файл «{exePath}» повреждён или несовместим с 64-разрядной Windows (Win32 код 193). Скачайте официальный sing-box для windows-amd64.",
                 225 or 226 => $"Запуск sing-box.exe заблокирован антивирусом / Защитником Windows (Win32 код {w32.NativeErrorCode}).\n" +
