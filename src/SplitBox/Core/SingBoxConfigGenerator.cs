@@ -1,10 +1,12 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
+using Microsoft.Win32;
 using SplitBox.Models;
 
 namespace SplitBox.Core;
@@ -73,12 +75,57 @@ public sealed class SingBoxConfigGenerator
     }
 
     /// <summary>
+    /// Проверяет, действительно ли IPv6 включён в Windows (не отключён в реестре Tcpip6 и на сетевых интерфейсах),
+    /// чтобы избежать ошибки Wintun "set ipv6 address: Element not found".
+    /// </summary>
+    public static bool IsWindowsIpv6Available()
+    {
+        if (!Socket.OSSupportsIPv6)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters",
+                writable: false);
+
+            if (key?.GetValue("DisabledComponents") is int disabledComponents)
+            {
+                // Бит 0 (0x01) отключает IPv6 на не-туннельных интерфейсах, бит 4 (0x10) — на всех интерфейсах (0xFF — полное отключение).
+                if ((disabledComponents & 0x11) != 0)
+                {
+                    return false;
+                }
+            }
+        }
+        catch
+        {
+            // При недоступности ветки реестра опираемся на состояние сетевых интерфейсов.
+        }
+
+        try
+        {
+            return NetworkInterface.GetAllNetworkInterfaces()
+                .Any(ni => ni.OperationalStatus == OperationalStatus.Up &&
+                           ni.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
+                           ni.Supports(NetworkInterfaceComponent.IPv6));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Генерирует валидный JSON-конфиг sing-box 1.12–1.15+ для выбранного сервера и пользовательских правил.
     /// </summary>
     public string Generate(
         ServerProfile server,
         AppSettings settings,
-        ClashApiEndpoint? clashApi = null)
+        ClashApiEndpoint? clashApi = null,
+        bool? includeTunIpv6 = null)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(settings);
@@ -88,14 +135,15 @@ public sealed class SingBoxConfigGenerator
 
         ValidateServer(server);
 
+        var useTunIpv6 = includeTunIpv6 ?? IsWindowsIpv6Available();
         var (processNames, processPaths) = CollectActiveAppMatchers(settings.AppRules);
         var selfProcessNames = GetSelfExclusionProcessNames();
 
         var root = new JsonObject
         {
             ["log"] = BuildLogSection(settings),
-            ["dns"] = BuildDnsSection(settings, processNames, processPaths, selfProcessNames),
-            ["inbounds"] = BuildInboundsSection(settings),
+            ["dns"] = BuildDnsSection(settings, processNames, processPaths, selfProcessNames, useTunIpv6),
+            ["inbounds"] = BuildInboundsSection(settings, useTunIpv6),
             ["outbounds"] = BuildOutboundsSection(server),
             ["route"] = BuildRouteSection(settings, processNames, processPaths, selfProcessNames)
         };
@@ -179,7 +227,8 @@ public sealed class SingBoxConfigGenerator
         AppSettings settings,
         List<string> processNames,
         List<string> processPaths,
-        List<string> selfProcessNames)
+        List<string> selfProcessNames,
+        bool useTunIpv6)
     {
         var dns = settings.Dns;
 
@@ -247,7 +296,7 @@ public sealed class SingBoxConfigGenerator
             ["servers"] = new JsonArray(remoteServerObj, localServerObj),
             ["rules"] = rules,
             ["final"] = RemoteDnsTag,
-            ["strategy"] = dns.Strategy
+            ["strategy"] = useTunIpv6 ? dns.Strategy : "ipv4_only"
         };
     }
 
@@ -358,12 +407,12 @@ public sealed class SingBoxConfigGenerator
         };
     }
 
-    private static JsonArray BuildInboundsSection(AppSettings settings)
+    private static JsonArray BuildInboundsSection(AppSettings settings, bool useTunIpv6)
     {
         var addresses = new JsonArray(TunIpv4AddressCidr);
-        if (Socket.OSSupportsIPv6)
+        if (useTunIpv6)
         {
-            // Захватываем и IPv6 в TUN, чтобы браузеры (Google/YouTube/AI Studio) не утекали мимо VPN через IPv6 провайдера.
+            // Захватываем и IPv6 в TUN только когда IPv6 реально включён в Windows, чтобы не утекал мимо VPN.
             addresses.Add(TunIpv6AddressCidr);
         }
 
